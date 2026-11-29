@@ -3,6 +3,12 @@
 #Personal version
 Fork from https://github.com/addiejanssen/domoticz-solaredge-modbustcp-plugin
 
-Adjusted to pymodbus 3.13 and python 3.13
+Adjusted to pymodbus 3.x and python 3.13
+Tested with pymodbus 3.6.9 and 3.16.2 (with solaredge_modbus 0.8.0).
 Some bug fixes
 
+## Tests
+
+```
+python3 -m unittest discover -s tests
+```

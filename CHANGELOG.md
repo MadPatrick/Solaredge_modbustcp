@@ -2,6 +2,18 @@
 
 This is the changelog of the Domoticz SolarEdge_ModbusTCP plugin.
 
+## [2.1.6] - 2026-11-29
+
+### Fixed
+
+- pymodbus 3.9+ compatibility layer: `decode_string` returns the raw bytes again instead of crashing on non-UTF-8 characters.
+
+### Changed
+
+- requirements.txt and README list the tested pymodbus versions (3.6.9 and 3.16.2).
+- Removed `__pycache__` from the repository and added a `.gitignore`.
+- Added unit tests for `decode_string` (`python3 -m unittest discover -s tests`).
+
 ## [2.0.4] - 2023-07-23
 
 This is a pre-release of the 2.x.x version of the plugin which will support reading meter and battery data next to the inverter data.

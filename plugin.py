@@ -9,10 +9,10 @@
 #
 
 """
-<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.1.5" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
+<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.1.6" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
     <description>
         <h2>SolarEdge Modbus TCP</h2>
-        <p><strong>Version:</strong> 2.1.5</p>
+        <p><strong>Version:</strong> 2.1.6</p>
         <p>Reads SolarEdge inverter, meter and battery data directly over Modbus TCP.</p>
         <h3>Features</h3>
         <ul>
@@ -147,9 +147,15 @@ def _apply_pymodbus_legacy_compat():
                 return self._decode(ModbusBaseClient.DATATYPE.FLOAT32, 2)
 
             def decode_string(self, size):
+                # Return the raw bytes, like the old pymodbus decoder did.
+                # convert_from_registers(STRING) decodes as strict UTF-8 and
+                # raises on non-UTF-8 bytes; solaredge_modbus decodes the
+                # result itself with errors="ignore".
                 register_count = (size + 1) // 2
-                value = self._decode(ModbusBaseClient.DATATYPE.STRING, register_count)
-                return value.encode("utf-8")
+                registers = self._registers[:register_count]
+                self._registers = self._registers[register_count:]
+                raw = b"".join((int(r) & 0xFFFF).to_bytes(2, "big") for r in registers)
+                return raw[:size]
 
             def skip_bytes(self, count):
                 register_count = (count + 1) // 2
