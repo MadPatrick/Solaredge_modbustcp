@@ -1,8 +1,8 @@
 """Tests for the pymodbus compatibility layer in plugin.py.
 
 Run from the repository root: python3 -m unittest discover -s tests
-Needs pymodbus installed; the compat decoder is only tested on pymodbus
-versions without pymodbus.payload (3.9+).
+Needs pymodbus installed. On pymodbus 3.9+ this tests the compat decoder,
+on older versions the native one (both must behave the same).
 """
 
 import importlib.util
@@ -34,12 +34,18 @@ def _load_plugin():
 
 
 _load_plugin()
+from pymodbus.constants import Endian  # noqa: E402
 from pymodbus.payload import BinaryPayloadDecoder  # noqa: E402  (native or compat)
+
+
+def _decoder(registers):
+    # solaredge_modbus always passes big endian byte and word order.
+    return BinaryPayloadDecoder.fromRegisters(registers, byteorder=Endian.BIG, wordorder=Endian.BIG)
 
 
 class DecodeStringTest(unittest.TestCase):
     def decode(self, data, size):
-        return BinaryPayloadDecoder.fromRegisters(_registers(data)).decode_string(size)
+        return _decoder(_registers(data)).decode_string(size)
 
     def test_ascii_with_padding(self):
         raw = self.decode(b"SolarEdge\x00\x00\x00", 12)
@@ -51,7 +57,7 @@ class DecodeStringTest(unittest.TestCase):
         self.assertEqual(raw.decode(errors="ignore").replace("\x00", ""), "SE7K")
 
     def test_returns_requested_size_and_advances(self):
-        decoder = BinaryPayloadDecoder.fromRegisters(_registers(b"ABCDEF") + [0x1234])
+        decoder = _decoder(_registers(b"ABCDEF") + [0x1234])
         self.assertEqual(decoder.decode_string(6), b"ABCDEF")
         self.assertEqual(decoder.decode_16bit_uint(), 0x1234)
 
