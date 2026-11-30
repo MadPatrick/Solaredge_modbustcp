@@ -2,6 +2,16 @@
 
 This is the changelog of the Domoticz SolarEdge_ModbusTCP plugin.
 
+## [2.1.7] - 2026-11-30
+
+### Fixed
+
+- A connection reset by the inverter (`ConnectionResetError: [Errno 104] Connection reset by peer`) or a socket timeout during `onHeartbeat` no longer ends in a traceback. Plain socket errors (`OSError`) are now handled like pymodbus' `ConnectionException`: the plugin closes the connection, reconnects once and retries, and otherwise logs one line and reconnects on the next heartbeat.
+
+### Changed
+
+- Added unit tests for the connection reset handling (`tests/test_connection_reset.py`).
+
 ## [2.1.6] - 2026-11-29
 
 ### Fixed

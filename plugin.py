@@ -9,10 +9,10 @@
 #
 
 """
-<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.1.6" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
+<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.1.7" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
     <description>
         <h2>SolarEdge Modbus TCP</h2>
-        <p><strong>Version:</strong> 2.1.6</p>
+        <p><strong>Version:</strong> 2.1.7</p>
         <p>Reads SolarEdge inverter, meter and battery data directly over Modbus TCP.</p>
         <h3>Features</h3>
         <ul>
@@ -88,6 +88,12 @@ import types
 from datetime import datetime, timedelta
 from enum import IntEnum, unique
 from pymodbus.exceptions import ConnectionException
+
+# Errors that mean the TCP connection to the inverter is gone. pymodbus raises its own
+# ConnectionException, but a reset or timeout on the socket itself (for example
+# "ConnectionResetError: [Errno 104] Connection reset by peer") comes through as a
+# plain OSError. The inverter does this now and then, so both are handled the same way.
+CONNECTION_ERRORS = (ConnectionException, OSError)
 
 
 def _apply_pymodbus_legacy_compat():
@@ -554,12 +560,12 @@ class BasePlugin:
 
             return self.readDeviceValues(source, device_name)
 
-        except ConnectionException as e:
+        except CONNECTION_ERRORS as e:
             if retried:
-                DomoLog(LogLevels.NORMAL, "Connection Exception when trying to communicate with: {}:{} Device Address: {} ({})".format(self.inverter_address, self.inverter_port, self.inverter_unit, e))
+                DomoLog(LogLevels.NORMAL, "Connection lost while reading {} from {}:{} Device Address: {} ({}: {}); reconnecting on the next heartbeat".format(device_name, self.inverter_address, self.inverter_port, self.inverter_unit, type(e).__name__, e))
                 return None
 
-            DomoLog(LogLevels.EXTRA, "ConnectionException for {}; reconnecting once before retry: {}".format(device_name, e))
+            DomoLog(LogLevels.EXTRA, "{} for {}; reconnecting once before retry: {}".format(type(e).__name__, device_name, e))
 
             # The inverter sometimes closes the TCP connection unexpectedly (e.g. idle timeout
             # on the device side). Reconnect once and retry the read immediately, so a single
@@ -789,7 +795,7 @@ class BasePlugin:
             try:
                 self.inverter.connect()
 
-            except ConnectionException:
+            except CONNECTION_ERRORS:
 
                 # There are multiple reasons why this may fail.
                 # - Perhaps the ip address or port are incorrect.
@@ -814,11 +820,11 @@ class BasePlugin:
                 try:
                     inverter_values = self.readDeviceValues(self.inverter, "Inverter")
 
-                except ConnectionException as e:
+                except CONNECTION_ERRORS as e:
                     self.disconnectInverter()
                     self.retryafter = datetime.now() + self.retrydelay
 
-                    DomoLog(LogLevels.NORMAL, "Connection Exception when trying to communicate with: {}:{} Device Address: {} ({})".format(self.inverter_address, self.inverter_port, self.inverter_unit, e))
+                    DomoLog(LogLevels.NORMAL, "Connection lost when trying to communicate with: {}:{} Device Address: {} ({}: {})".format(self.inverter_address, self.inverter_port, self.inverter_unit, type(e).__name__, e))
                     DomoLog(LogLevels.NORMAL, "Retrying to communicate with inverter after: {}".format(self.retryafter))
 
                 else:
@@ -869,7 +875,7 @@ class BasePlugin:
                             device_offset = max(inverters.InverterUnit)
                             try:
                                 all_meters = self.inverter.meters()
-                            except ConnectionException as e:
+                            except CONNECTION_ERRORS as e:
                                 DomoLog(LogLevels.NORMAL, "Connection Exception while scanning for meters: {}".format(e))
                                 self.disconnectInverter()
                                 self.retryafter = datetime.now() + self.retrydelay
@@ -931,7 +937,7 @@ class BasePlugin:
                             device_offset = max(inverters.InverterUnit) + (3 * max(meters.MeterUnit))
                             try:
                                 all_batteries = self.inverter.batteries()
-                            except ConnectionException as e:
+                            except CONNECTION_ERRORS as e:
                                 DomoLog(LogLevels.NORMAL, "Connection Exception while scanning for batteries: {}".format(e))
                                 self.disconnectInverter()
                                 self.retryafter = datetime.now() + self.retrydelay
@@ -995,12 +1001,12 @@ class BasePlugin:
     def readDeviceValues(self, device, device_name):
         try:
             values = device.read_all()
-        except ConnectionException as first_error:
-            DomoLog(LogLevels.EXTRA, "ConnectionException while reading {}; reconnecting once before retry: {}".format(device_name, first_error))
+        except CONNECTION_ERRORS as first_error:
+            DomoLog(LogLevels.EXTRA, "{} while reading {}; reconnecting once before retry: {}".format(type(first_error).__name__, device_name, first_error))
             self.disconnectInverter()
             try:
                 values = device.read_all()
-            except ConnectionException:
+            except CONNECTION_ERRORS:
                 raise
             else:
                 DomoLog(LogLevels.EXTRA, "Recovered Modbus TCP connection after reconnect.")
@@ -1052,7 +1058,7 @@ class BasePlugin:
         try:
             self._write_inverter_value(unit[Column.MODBUSNAME], target_level)
             self._write_inverter_value("commit_power_control_settings", 1)
-        except (ConnectionException, RuntimeError, ValueError) as e:
+        except CONNECTION_ERRORS + (RuntimeError, ValueError) as e:
             self.disconnectInverter()
             DomoLog(LogLevels.NORMAL, "Failed to change Active Power Limit to {}: {}".format(target_level, e))
             return
