@@ -2,6 +2,17 @@
 
 This is the changelog of the Domoticz SolarEdge_ModbusTCP plugin.
 
+## [2.1.8] - 2026-12-01
+
+### Fixed
+
+- Flat stretches at 0 W followed by spikes in the production graph. Now and then the inverter answers with a block of registers that is all zeros, which decoded as 0 W and a lifetime energy counter of 0. An inverter reading with a total energy of 0 (the SunSpec "not implemented" value) is now skipped as a whole, so the devices keep their previous values, and it is logged at the normal log level.
+- An energy counter (kWh device) is never stored when it is lower than the value already in Domoticz. This also covers meters and batteries.
+
+### Changed
+
+- Added unit tests for skipping zero readings (`tests/test_zero_readings.py`).
+
 ## [2.1.7] - 2026-11-30
 
 ### Fixed
