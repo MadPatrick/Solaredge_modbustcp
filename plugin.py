@@ -9,10 +9,10 @@
 #
 
 """
-<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.1.7" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
+<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.1.8" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
     <description>
         <h2>SolarEdge Modbus TCP</h2>
-        <p><strong>Version:</strong> 2.1.7</p>
+        <p><strong>Version:</strong> 2.1.8</p>
         <p>Reads SolarEdge inverter, meter and battery data directly over Modbus TCP.</p>
         <h3>Features</h3>
         <ul>
@@ -599,7 +599,8 @@ class BasePlugin:
                             to_log.pop("c_serialnumber")
                         DomoLog(LogLevels.VERBOSE, "device: {} values: {}".format(device_name, json.dumps(to_log, indent=4, sort_keys=False)))
 
-                        self.processValues(device_details, values)
+                        if self._reading_is_plausible(device_name, device_details, values):
+                            self.processValues(device_details, values)
                     else:
                         self.disconnectInverter()
                         DomoLog(LogLevels.NORMAL, "Inverter returned no information for {}".format(device_name))
@@ -608,6 +609,42 @@ class BasePlugin:
             self.connectToInverter()
 
         DomoLog(LogLevels.EXTRA, "Leaving onHeartbeat()")
+
+    #
+    # The inverter now and then answers with a block of registers that is all zeros
+    # (for example right after a reconnect, or while another Modbus client or the
+    # SolarEdge monitoring is busy). Such a block decodes as 0 W and a lifetime
+    # energy counter of 0. Storing that gives a dip to 0 in the graphs, followed by
+    # a spike when the real counter comes back. A lifetime counter of 0 is the
+    # SunSpec "not implemented" value for an ACC32 register and never a real
+    # reading, so the whole reading is skipped and the devices keep their values.
+    #
+
+    def _reading_is_plausible(self, device_name, device_details, values):
+        if device_details.get("type") != "inverter":
+            return True
+
+        if "energy_total" in values and not values["energy_total"]:
+            DomoLog(LogLevels.NORMAL, "Inverter returned an invalid reading for {} (total energy is 0); skipping it and keeping the previous values".format(device_name))
+            return False
+
+        return True
+
+    #
+    # A lifetime energy counter never goes down. Returns the counter stored in
+    # the Domoticz device ("power;energy"), or None when it can't be read.
+    #
+
+    @staticmethod
+    def _stored_counter(device):
+        try:
+            return float(str(device.sValue).split(";")[1])
+        except (IndexError, ValueError, TypeError):
+            return None
+
+    @staticmethod
+    def _is_energy_counter(unit):
+        return unit[Column.TYPE] == 0xF3 and unit[Column.SUBTYPE] == 0x1D
 
     #
     # Go through the table and update matching devices
@@ -627,6 +664,7 @@ class BasePlugin:
             updated = 0
             device_count = 0
             missing_keys = []
+            rejected_counters = []
 
             # Now process each unit in the table.
 
@@ -683,6 +721,21 @@ class BasePlugin:
                     #   That results in a strange graph; it would be better just to skip it then.
 
                     device = Devices[unit[Column.ID] + offset]
+
+                    # Never store an energy counter that went down (for example to 0):
+                    # Domoticz would draw that as a dip followed by a large spike.
+
+                    if self._is_energy_counter(unit):
+                        previous = self._stored_counter(device)
+                        try:
+                            counter = float(value)
+                        except (TypeError, ValueError):
+                            counter = None
+                        if counter is None or (previous is not None and counter < previous):
+                            rejected_counters.append("{} ({} -> {})".format(unit[Column.MODBUSNAME], previous, value))
+                            device_count += 1
+                            continue
+
                     if unit[Column.MODBUSNAME] == "active_power_limit":
                         self._update_device_state(device, unit, value)
                         if unit[Column.MODBUSNAME] == "active_power_limit" and unit[Column.MATH]:
@@ -703,6 +756,12 @@ class BasePlugin:
                     "This can happen when the inverter is sleeping (e.g. at night) or when there is a communication issue.".format(
                         len(missing_keys), ", ".join(missing_keys)
                     )
+                )
+
+            if rejected_counters:
+                DomoLog(
+                    LogLevels.NORMAL,
+                    "Skipped implausible energy counter(s): {}".format(", ".join(rejected_counters))
                 )
 
             DomoLog(LogLevels.EXTRA, "Updated {} values out of {}".format(updated, device_count))
