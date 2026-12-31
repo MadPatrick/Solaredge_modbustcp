@@ -52,7 +52,7 @@ SINGLE_PHASE_INVERTER = [
     [InverterUnit.TEMPERATURE,        "Temperature",        0xF3, 0x05,    0x00,       {},                  "temperature",        "temperature_scale",    "{:.2f}", None,        None,         None,        None,                                 Maximum() ],
     [InverterUnit.RRCR_STATE,         "RRCR State",         0xF3, 0x13,    0x00,       {},                  "rrcr_state",         None,                   "{}",     None,        None,         None,        None,                                 None      ],
     [InverterUnit.ACTIVE_POWER_LIMIT, "Active Power Limit", 0xF4, 0x01,    0x07,       {},                  "active_power_limit", None,                   "{}",     None,        None,         None,        None,                                 None      ],
-    [InverterUnit.COSPHI,             "cos-phi",            0xF3, 0x13,    0x00,       {},                  "cosphi",             None,                   "{}",     None,        None,         None,        None,                                 None      ]
+    [InverterUnit.COSPHI,             "cos-phi",            0xF3, 0x13,    0x00,       {},                  "cosphi",             None,                   "{:.2f}",     None,        None,         None,        None,                                 None      ]
 
 ]
 
@@ -82,7 +82,7 @@ THREE_PHASE_INVERTER = [
     [InverterUnit.TEMPERATURE,        "Temperature",        0xF3, 0x05,    0x00,       {},                  "temperature",        "temperature_scale",    "{:.2f}", None,        None,         None,        None,                                 Maximum() ],
     [InverterUnit.RRCR_STATE,         "RRCR State",         0xF3, 0x13,    0x00,       {},                  "rrcr_state",         None,                   "{}",     None,        None,         None,        None,                                 None      ],
     [InverterUnit.ACTIVE_POWER_LIMIT, "Active Power Limit", 0xF4, 0x01,    0x07,       {},                  "active_power_limit", None,                   "{}",     None,        None,         None,        None,                                 None      ],
-    [InverterUnit.COSPHI,             "cos-phi",            0xF3, 0x13,    0x00,       {},                  "cosphi",             None,                   "{}",     None,        None,         None,        None,                                 None      ]
+    [InverterUnit.COSPHI,             "cos-phi",            0xF3, 0x13,    0x00,       {},                  "cosphi",             None,                   "{:.2f}",     None,        None,         None,        None,                                 None      ]
 ]
 
 #
@@ -119,5 +119,5 @@ OTHER_INVERTER = [
     [InverterUnit.TEMPERATURE,        "Temperature",        0xF3, 0x05,    0x00,       {},                  "temperature",        "temperature_scale",    "{:.2f}", None,        None,         None,        None,                                 Maximum() ],
     [InverterUnit.RRCR_STATE,         "RRCR State",         0xF3, 0x13,    0x00,       {},                  "rrcr_state",         None,                   "{}",     None,        None,         None,        None,                                 None      ],
     [InverterUnit.ACTIVE_POWER_LIMIT, "Active Power Limit", 0xF4, 0x01,    0x07,       {},                  "active_power_limit", None,                   "{}",     None,        None,         None,        None,                                 None      ],
-    [InverterUnit.COSPHI,             "cos-phi",            0xF3, 0x13,    0x00,       {},                  "cosphi",             None,                   "{}",     None,        None,         None,        None,                                 None      ]
+    [InverterUnit.COSPHI,             "cos-phi",            0xF3, 0x13,    0x00,       {},                  "cosphi",             None,                   "{:.2f}",     None,        None,         None,        None,                                 None      ]
 ]

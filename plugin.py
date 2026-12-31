@@ -9,10 +9,10 @@
 #
 
 """
-<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.1.9" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
+<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.2.0" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
     <description>
         <h2>SolarEdge Modbus TCP</h2>
-        <p><strong>Version:</strong> 2.1.9</p>
+        <p><strong>Version:</strong> 2.2.0</p>
         <p>Reads SolarEdge inverter, meter and battery data directly over Modbus TCP.</p>
         <h3>Features</h3>
         <ul>
@@ -80,6 +80,7 @@
 """
 
 import Domoticz
+import copy
 import inspect
 import json
 import sys
@@ -94,6 +95,25 @@ from pymodbus.exceptions import ConnectionException
 # "ConnectionResetError: [Errno 104] Connection reset by peer") comes through as a
 # plain OSError. The inverter does this now and then, so both are handled the same way.
 CONNECTION_ERRORS = (ConnectionException, OSError)
+
+# SunSpec uses 0x8000 as "not implemented" for INT16 registers (and scale factors).
+# solaredge_modbus compares the signed value with +32768, so it never recognises it
+# and passes -32768 on. The plugin treats it as "no value".
+SUNSPEC_INT16_NOT_IMPLEMENTED = -32768
+
+# Domoticz warns when the heartbeat interval is above 30 seconds.
+MAX_HEARTBEAT = 30
+
+# Log a repeating warning at the normal log level at most once per this period.
+LOG_REPEAT_INTERVAL = timedelta(minutes = 15)
+
+# An energy counter that stays lower than the stored value for this long is
+# accepted as a real reset (for example after replacing the inverter).
+COUNTER_RESET_AFTER = timedelta(minutes = 15)
+
+
+class ValueNotAvailable(Exception):
+    """The inverter reported the SunSpec "not implemented" value for a register."""
 
 
 def _apply_pymodbus_legacy_compat():
@@ -380,6 +400,35 @@ class BasePlugin:
         self.retrydelay = timedelta(minutes = 2)
         self.retryafter = datetime.now() - timedelta(seconds = 1)
 
+        # Domoticz heartbeats are at most 30 seconds apart. For a longer interval
+        # the plugin only reads the inverter every n-th heartbeat.
+
+        self.heartbeats_per_poll = 1
+        self.heartbeat_count = 0
+
+        # Repeating warnings: the fields of the last one and when it was logged, per topic.
+
+        self.last_warnings = {}
+
+        # Energy counters that are lower than the stored value: since when, per unit.
+
+        self.counter_lower_since = {}
+
+    #
+    # Log a warning that can repeat every heartbeat at the normal level only when it
+    # changes or once per LOG_REPEAT_INTERVAL; otherwise at the EXTRA level.
+    # The fields tell whether it changed: the message itself can hold live values.
+    #
+
+    def _log_repeating(self, topic, fields, message):
+        now = datetime.now()
+        last = self.last_warnings.get(topic)
+        if last is None or last[0] != fields or now - last[1] >= LOG_REPEAT_INTERVAL:
+            self.last_warnings[topic] = (fields, now)
+            DomoLog(LogLevels.NORMAL, message)
+        else:
+            DomoLog(LogLevels.EXTRA, message)
+
     def _load_device_icon(self):
         _IMAGE = "solaredge"
         existing_image = next(
@@ -527,7 +576,11 @@ class BasePlugin:
         self.max_samples = max(1, 300 // poll_interval)
 
         # Now set the interval at which the information is collected accordingly.
-        Domoticz.Heartbeat(poll_interval)
+        # Domoticz complains about heartbeats longer than 30 seconds, so a longer
+        # interval is split into several heartbeats.
+        self.heartbeats_per_poll = -(-poll_interval // MAX_HEARTBEAT)
+        self.heartbeat_count = 0
+        Domoticz.Heartbeat(max(1, poll_interval // self.heartbeats_per_poll))
 
         # Set the logging level
         log_level = self._read_int_parameter("Mode5", 0, 0, 3)
@@ -549,12 +602,14 @@ class BasePlugin:
 
     def readDeviceValuesWithRetry(self, device_name, device_details, retried=False):
         try:
+            # Meters and batteries keep the object found during discovery, so they
+            # don't have to be looked up on the inverter again on every heartbeat.
             if device_details["type"] == "inverter":
                 source = self.inverter
-            elif device_details["type"] == "meter":
-                source = self.inverter.meters()[device_name]
-            elif device_details["type"] == "battery":
-                source = self.inverter.batteries()[device_name]
+            elif device_details["type"] in ("meter", "battery"):
+                source = device_details.get("source")
+                if source is None:
+                    return None
             else:
                 return None
 
@@ -584,9 +639,16 @@ class BasePlugin:
     def onHeartbeat(self):
         DomoLog(LogLevels.EXTRA, "Entered onHeartbeat()")
 
+        # With an interval above 30 seconds only every n-th heartbeat reads the inverter.
+        self.heartbeat_count = (self.heartbeat_count + 1) % self.heartbeats_per_poll
+        if self.heartbeat_count != 0:
+            DomoLog(LogLevels.EXTRA, "Leaving onHeartbeat() (waiting for the next poll)")
+            return
+
         if self.inverter and self.inverter.connected():
 
-            for device_name, device_details in self.device_dictionary.items():
+            # A reconnect during the loop can rebuild the dictionary, so loop over a copy.
+            for device_name, device_details in list(self.device_dictionary.items()):
 
                 if device_details["table"]:
 
@@ -603,7 +665,7 @@ class BasePlugin:
                             self.processValues(device_details, values)
                     else:
                         self.disconnectInverter()
-                        DomoLog(LogLevels.NORMAL, "Inverter returned no information for {}".format(device_name))
+                        self._log_repeating(("no_information", device_name), None, "Inverter returned no information for {}".format(device_name))
 
         else:
             self.connectToInverter()
@@ -681,11 +743,30 @@ class BasePlugin:
             updated = 0
             device_count = 0
             missing_keys = []
+            not_available = []
             rejected_counters = []
+            rejected_names = []
+
+            # The value of each row is calculated once per reading. A row can be used
+            # twice (as a device and as the power prepended to an energy counter);
+            # calculating it again would add the same sample to its average twice.
+
+            row_values = {}
+
+            def row_value(index):
+                if index not in row_values:
+                    try:
+                        row_values[index] = (self.getUnitValue(table[index], inverter_data), None)
+                    except (KeyError, ValueNotAvailable) as e:
+                        row_values[index] = (None, e)
+                value, error = row_values[index]
+                if error is not None:
+                    raise error
+                return value
 
             # Now process each unit in the table.
 
-            for unit in table:
+            for index, unit in enumerate(table):
 
                 # Skip a unit when the matching device got deleted.
 
@@ -695,7 +776,7 @@ class BasePlugin:
                     # Get the value for this unit from the Inverter data
 
                     try:
-                        value = self.getUnitValue(unit, inverter_data)
+                        value = row_value(index)
 
                         # Time to store the value in Domoticz.
                         # Some devices require multiple values, in which case the plugin will combine those values.
@@ -703,7 +784,7 @@ class BasePlugin:
 
                         if unit[Column.PREPEND_ROW]:
                             DomoLog(LogLevels.MAX, "-> has prepend lookup row")
-                            prepend = self.getUnitValue(table[unit[Column.PREPEND_ROW]], inverter_data)
+                            prepend = row_value(unit[Column.PREPEND_ROW])
                             DomoLog(LogLevels.MAX, "prepend = {}".format(prepend))
 
                             if unit[Column.PREPEND_MATH]:
@@ -730,18 +811,20 @@ class BasePlugin:
                         missing_keys.append(str(e))
                         continue
 
+                    except ValueNotAvailable as e:
+                        not_available.append(str(e))
+                        continue
+
                     sValue = self._without_negative_zero(sValue)
                     DomoLog(LogLevels.EXTRA, "sValue = {}".format(sValue))
 
-                    # Only store the value in Domoticz when it has changed.
-                    # TODO:
-                    #   We should not store certain values when the inverter is sleeping.
-                    #   That results in a strange graph; it would be better just to skip it then.
-
-                    device = Devices[unit[Column.ID] + offset]
+                    device_id = unit[Column.ID] + offset
+                    device = Devices[device_id]
 
                     # Never store an energy counter that went down (for example to 0):
                     # Domoticz would draw that as a dip followed by a large spike.
+                    # Only when a counter above 0 stays lower for a long time, it is
+                    # accepted as a real reset (for example a replaced inverter).
 
                     if self._is_energy_counter(unit):
                         previous = self._stored_counter(device)
@@ -750,15 +833,24 @@ class BasePlugin:
                             counter = round(float(value))
                         except (TypeError, ValueError):
                             counter = None
+
+                        if counter is not None and previous is not None and 0 < counter < previous:
+                            lower_since = self.counter_lower_since.setdefault(device_id, datetime.now())
+                            if datetime.now() - lower_since >= COUNTER_RESET_AFTER:
+                                DomoLog(LogLevels.NORMAL, "Energy counter {} stayed lower than the stored value for {} minutes ({} -> {}); accepting it as a counter reset".format(unit[Column.MODBUSNAME], int(COUNTER_RESET_AFTER.total_seconds() // 60), previous, counter))
+                                previous = None
+                                self.counter_lower_since.pop(device_id, None)
+                        else:
+                            self.counter_lower_since.pop(device_id, None)
+
                         if counter is None or (previous is not None and counter < previous):
+                            rejected_names.append(unit[Column.MODBUSNAME])
                             rejected_counters.append("{} ({} -> {})".format(unit[Column.MODBUSNAME], previous, value))
                             device_count += 1
                             continue
 
                     if unit[Column.MODBUSNAME] == "active_power_limit":
                         self._update_device_state(device, unit, value)
-                        if unit[Column.MODBUSNAME] == "active_power_limit" and unit[Column.MATH]:
-                            unit[Column.MATH].samples = []
                     elif sValue != device.sValue:
                         device.Update(nValue=0, sValue=str(sValue), TimedOut=0)
                         updated += 1
@@ -769,17 +861,28 @@ class BasePlugin:
                     DomoLog(LogLevels.MAX, str(unit[Column.ID]) + "-> skipping device not available")
 
             if missing_keys:
-                DomoLog(
-                    LogLevels.NORMAL,
+                self._log_repeating(
+                    ("missing_keys", offset),
+                    missing_keys,
                     "Inverter returned incomplete data; {} field(s) missing: {}. "
                     "This can happen when the inverter is sleeping (e.g. at night) or when there is a communication issue.".format(
                         len(missing_keys), ", ".join(missing_keys)
                     )
                 )
 
+            if not_available:
+                self._log_repeating(
+                    ("not_available", offset),
+                    not_available,
+                    "Inverter reported {} field(s) as not available; keeping the previous values: {}".format(
+                        len(not_available), ", ".join(not_available)
+                    )
+                )
+
             if rejected_counters:
-                DomoLog(
-                    LogLevels.NORMAL,
+                self._log_repeating(
+                    ("rejected_counters", offset),
+                    rejected_names,
                     "Skipped implausible energy counter(s): {}".format(", ".join(rejected_counters))
                 )
 
@@ -813,7 +916,8 @@ class BasePlugin:
             DomoLog(LogLevels.MAX, "-> calculating...")
             m = row[Column.MATH]
             if row[Column.MODBUSSCALE]:
-                m.update(inverter_data[row[Column.MODBUSNAME]], inverter_data[row[Column.MODBUSSCALE]])
+                raw, scale = self._scaled_raw(row, inverter_data)
+                m.update(raw, scale)
             else:
                 m.update(inverter_data[row[Column.MODBUSNAME]])
 
@@ -823,8 +927,8 @@ class BasePlugin:
         # Some date from the inverter need to be scaled before they can be stored.
         elif row[Column.MODBUSSCALE]:
             DomoLog(LogLevels.MAX, "-> scaling...")
-            # we need to do some calculation here
-            value = inverter_data[row[Column.MODBUSNAME]] * (10 ** inverter_data[row[Column.MODBUSSCALE]])
+            raw, scale = self._scaled_raw(row, inverter_data)
+            value = raw * (10 ** scale)
 
         # Some data require no action but storing in Domoticz.
         else:
@@ -837,6 +941,29 @@ class BasePlugin:
 
         return value
 
+
+    #
+    # Return the raw value and scale factor of a scaled row. The SunSpec
+    # "not implemented" value (0x8000, read as -32768) would give values such as
+    # -327.68 °C or -3276.8 W. Power then counts as 0 W (nothing is produced);
+    # any other value is reported as not available and the device keeps its value.
+    #
+
+    @staticmethod
+    def _is_power_row(row):
+        name = row[Column.MODBUSNAME]
+        return "power" in name and "power_factor" not in name
+
+    def _scaled_raw(self, row, inverter_data):
+        raw = inverter_data[row[Column.MODBUSNAME]]
+        scale = inverter_data[row[Column.MODBUSSCALE]]
+
+        if raw == SUNSPEC_INT16_NOT_IMPLEMENTED or scale == SUNSPEC_INT16_NOT_IMPLEMENTED:
+            if self._is_power_row(row):
+                return 0, 0
+            raise ValueNotAvailable(row[Column.MODBUSNAME])
+
+        return raw, scale
 
     #
     # Connect to the inverter and initialize the lookup tables.
@@ -865,6 +992,7 @@ class BasePlugin:
                 timeout = 15,
                 unit = self.inverter_unit
             )
+            self._fix_register_types(self.inverter)
 
         # Do not stress the inverter when it did not respond in the previous attempt to contact it.
 
@@ -937,11 +1065,12 @@ class BasePlugin:
                             DomoLog(LogLevels.NORMAL, "Unknown inverter type: {}".format(c_sunspec_did))
 
                         if inverter_type == solaredge_modbus.sunspecDID.SINGLE_PHASE_INVERTER:
-                            details.update({"table": inverters.SINGLE_PHASE_INVERTER})
+                            source_table = inverters.SINGLE_PHASE_INVERTER
                         elif inverter_type == solaredge_modbus.sunspecDID.THREE_PHASE_INVERTER:
-                            details.update({"table": inverters.THREE_PHASE_INVERTER})
+                            source_table = inverters.THREE_PHASE_INVERTER
                         else:
-                            details.update({"table": inverters.OTHER_INVERTER})
+                            source_table = inverters.OTHER_INVERTER
+                        details.update(self._device_table("Inverter", source_table))
 
                         self.device_dictionary["Inverter"] = details
                         self.addUpdateDevices("Inverter")
@@ -949,61 +1078,8 @@ class BasePlugin:
                         # Scan for meters if required
                         if self.scan_for_meters:
                             DomoLog(LogLevels.NORMAL, "Scanning for meters")
-
-                            device_offset = max(inverters.InverterUnit)
-                            try:
-                                all_meters = self.inverter.meters()
-                            except CONNECTION_ERRORS as e:
-                                DomoLog(LogLevels.NORMAL, "Connection Exception while scanning for meters: {}".format(e))
-                                self.disconnectInverter()
-                                self.retryafter = datetime.now() + self.retrydelay
-                                DomoLog(LogLevels.NORMAL, "Retrying to communicate with inverter after: {}".format(self.retryafter))
+                            if not self._scan_components("meter"):
                                 return
-                            if all_meters:
-                                DomoLog(LogLevels.NORMAL, "Found at least one meter")
-
-                                for meter, params in all_meters.items():
-                                    meter_values = self.readDeviceValues(params, meter)
-
-                                    if meter_values:
-                                        DomoLog(LogLevels.NORMAL, "Inverter returned meter information")
-
-                                        to_log = dict(meter_values)
-                                        if "c_serialnumber" in to_log:
-                                            to_log.pop("c_serialnumber")
-                                        DomoLog(LogLevels.VERBOSE, "device: {} values: {}".format(meter, json.dumps(to_log, indent=4, sort_keys=False)))
-
-                                        details = {
-                                            "type": "meter",
-                                            "offset": device_offset,
-                                            "table": None
-                                        }
-                                        device_offset = device_offset + max(meters.MeterUnit)
-
-                                        meter_type = None
-                                        c_sunspec_did = meter_values.get("c_sunspec_did")
-                                        if c_sunspec_did is None:
-                                            DomoLog(LogLevels.NORMAL, "Meter '{}' returned incomplete data (missing 'c_sunspec_did'); skipping for now.".format(meter))
-                                            continue
-                                        if c_sunspec_did in known_sunspec_DIDS:
-                                            meter_type = solaredge_modbus.sunspecDID(c_sunspec_did)
-                                            DomoLog(LogLevels.NORMAL, "Meter type: {}".format(solaredge_modbus.C_SUNSPEC_DID_MAP[str(meter_type.value)]))
-                                        else:
-                                            DomoLog(LogLevels.NORMAL, "Unknown meter type: {}".format(c_sunspec_did))
-
-                                        if meter_type == solaredge_modbus.sunspecDID.SINGLE_PHASE_METER:
-                                            details.update({"table": meters.SINGLE_PHASE_METER})
-                                        elif meter_type == solaredge_modbus.sunspecDID.WYE_THREE_PHASE_METER:
-                                            details.update({"table": meters.WYE_THREE_PHASE_METER})
-                                        else:
-                                            details.update({"table": meters.OTHER_METER})
-
-                                        self.device_dictionary[meter] = details
-                                        self.addUpdateDevices(meter)
-                                    else:
-                                        DomoLog(LogLevels.NORMAL, "Found {}. BUT... inverter didn't return information".format(meter))
-                            else:
-                                DomoLog(LogLevels.NORMAL, "No meters found")
                         else:
                             DomoLog(LogLevels.NORMAL, "Skip scanning for meters")
                         # End scan for meters
@@ -1011,56 +1087,8 @@ class BasePlugin:
                         # Scan for batteries if required
                         if self.scan_for_batteries:
                             DomoLog(LogLevels.NORMAL, "Scanning for batteries")
-
-                            device_offset = max(inverters.InverterUnit) + (3 * max(meters.MeterUnit))
-                            try:
-                                all_batteries = self.inverter.batteries()
-                            except CONNECTION_ERRORS as e:
-                                DomoLog(LogLevels.NORMAL, "Connection Exception while scanning for batteries: {}".format(e))
-                                self.disconnectInverter()
-                                self.retryafter = datetime.now() + self.retrydelay
-                                DomoLog(LogLevels.NORMAL, "Retrying to communicate with inverter after: {}".format(self.retryafter))
+                            if not self._scan_components("battery"):
                                 return
-                            if all_batteries:
-                                DomoLog(LogLevels.NORMAL, "Found at least one battery")
-
-                                for battery, params in all_batteries.items():
-                                    battery_values = self.readDeviceValues(params, battery)
-
-                                    if battery_values:
-                                        DomoLog(LogLevels.NORMAL, "Inverter returned battery information")
-
-                                        to_log = dict(battery_values)
-                                        if "c_serialnumber" in to_log:
-                                            to_log.pop("c_serialnumber")
-                                        DomoLog(LogLevels.VERBOSE, "device: {} values: {}".format(battery, json.dumps(to_log, indent=4, sort_keys=False)))
-
-                                        details = {
-                                            "type": "battery",
-                                            "offset": device_offset,
-                                            "table": None
-                                        }
-                                        device_offset = device_offset + max(batteries.BatteryUnit)
-
-                                        battery_type = None
-                                        c_sunspec_did = battery_values.get("c_sunspec_did")
-                                        if c_sunspec_did is None:
-                                            DomoLog(LogLevels.NORMAL, "Battery '{}' returned incomplete data (missing 'c_sunspec_did'); skipping for now.".format(battery))
-                                            continue
-                                        if c_sunspec_did in known_sunspec_DIDS:
-                                            battery_type = solaredge_modbus.sunspecDID(c_sunspec_did)
-                                            DomoLog(LogLevels.NORMAL, "Battery type: {}".format(solaredge_modbus.C_SUNSPEC_DID_MAP[str(battery_type.value)]))
-                                        else:
-                                            DomoLog(LogLevels.NORMAL, "Unknown battery type: {}".format(c_sunspec_did))
-
-                                        details.update({"table": batteries.OTHER_BATTERY})
-
-                                        self.device_dictionary[battery] = details
-                                        self.addUpdateDevices(battery)
-                                    else:
-                                        DomoLog(LogLevels.NORMAL, "Found {}. BUT... inverter didn't return information".format(battery))
-                            else:
-                                DomoLog(LogLevels.NORMAL, "No batteries found")
                         else:
                             DomoLog(LogLevels.NORMAL, "Skip scanning for batteries")
                         # End scan for batteries
@@ -1076,12 +1104,136 @@ class BasePlugin:
 
         DomoLog(LogLevels.EXTRA, "Leaving connectToInverter()")
 
+    #
+    # solaredge_modbus 0.8.0 reads cos-phi (a 32-bit float) as an int, so 0.98 became 0.
+    # Read it as a float instead.
+    #
+
+    @staticmethod
+    def _fix_register_types(inverter):
+        registers = getattr(inverter, "registers", None)
+        if not isinstance(registers, dict):
+            return
+        register = registers.get("cosphi")
+        if isinstance(register, tuple) and len(register) == 8 and register[4] is int:
+            registers["cosphi"] = register[:4] + (float,) + register[5:]
+
+    #
+    # Every device gets its own copy of the table, because the average/maximum
+    # objects in the table keep samples: two meters of the same type must not share
+    # them. A rediscovery after a reconnect keeps the copy (and its samples).
+    #
+
+    def _device_table(self, device_name, source_table):
+        existing = self.device_dictionary.get(device_name)
+        if existing and existing.get("source_table") is source_table and existing.get("table"):
+            table = existing["table"]
+        else:
+            table = copy.deepcopy(source_table)
+        return {"table": table, "source_table": source_table}
+
+    #
+    # Find the meters or batteries connected to the inverter and set up their devices.
+    # The unit numbers depend on the number of the meter/battery (Meter1, Meter2, ...),
+    # not on the order in which they answered, so values never end up in the devices
+    # of another meter. Returns False when the connection was lost.
+    #
+
+    def _scan_components(self, kind):
+        if kind == "meter":
+            label, plural = "meter", "meters"
+            base_offset = max(inverters.InverterUnit)
+            units_per_device = max(meters.MeterUnit)
+            find = self.inverter.meters
+        else:
+            label, plural = "battery", "batteries"
+            base_offset = max(inverters.InverterUnit) + (3 * max(meters.MeterUnit))
+            units_per_device = max(batteries.BatteryUnit)
+            find = self.inverter.batteries
+
+        try:
+            found = find()
+        except CONNECTION_ERRORS as e:
+            DomoLog(LogLevels.NORMAL, "Connection Exception while scanning for {}: {}".format(plural, e))
+            self.disconnectInverter()
+            self.retryafter = datetime.now() + self.retrydelay
+            DomoLog(LogLevels.NORMAL, "Retrying to communicate with inverter after: {}".format(self.retryafter))
+            return False
+
+        if not found:
+            DomoLog(LogLevels.NORMAL, "No {} found".format(plural))
+            return True
+
+        DomoLog(LogLevels.NORMAL, "Found at least one {}".format(label))
+
+        known_sunspec_DIDS = set(item.value for item in solaredge_modbus.sunspecDID)
+
+        for name, source in found.items():
+            try:
+                number = int(name[len(label):])
+            except ValueError:
+                DomoLog(LogLevels.NORMAL, "Skipping {} with unexpected name '{}'".format(label, name))
+                continue
+
+            try:
+                values = self.readDeviceValues(source, name)
+            except CONNECTION_ERRORS as e:
+                DomoLog(LogLevels.NORMAL, "Connection lost while reading {}: {}".format(name, e))
+                self.disconnectInverter()
+                self.retryafter = datetime.now() + self.retrydelay
+                DomoLog(LogLevels.NORMAL, "Retrying to communicate with inverter after: {}".format(self.retryafter))
+                return False
+
+            if not values:
+                DomoLog(LogLevels.NORMAL, "Found {}. BUT... inverter didn't return information".format(name))
+                continue
+
+            DomoLog(LogLevels.NORMAL, "Inverter returned {} information".format(label))
+
+            to_log = dict(values)
+            to_log.pop("c_serialnumber", None)
+            DomoLog(LogLevels.VERBOSE, "device: {} values: {}".format(name, json.dumps(to_log, indent=4, sort_keys=False)))
+
+            c_sunspec_did = values.get("c_sunspec_did")
+            if c_sunspec_did is None:
+                DomoLog(LogLevels.NORMAL, "{} '{}' returned incomplete data (missing 'c_sunspec_did'); skipping for now.".format(label.capitalize(), name))
+                continue
+
+            component_type = None
+            if c_sunspec_did in known_sunspec_DIDS:
+                component_type = solaredge_modbus.sunspecDID(c_sunspec_did)
+                DomoLog(LogLevels.NORMAL, "{} type: {}".format(label.capitalize(), solaredge_modbus.C_SUNSPEC_DID_MAP[str(component_type.value)]))
+            else:
+                DomoLog(LogLevels.NORMAL, "Unknown {} type: {}".format(label, c_sunspec_did))
+
+            if kind == "meter":
+                if component_type == solaredge_modbus.sunspecDID.SINGLE_PHASE_METER:
+                    source_table = meters.SINGLE_PHASE_METER
+                elif component_type == solaredge_modbus.sunspecDID.WYE_THREE_PHASE_METER:
+                    source_table = meters.WYE_THREE_PHASE_METER
+                else:
+                    source_table = meters.OTHER_METER
+            else:
+                source_table = batteries.OTHER_BATTERY
+
+            details = {
+                "type": kind,
+                "offset": base_offset + (number - 1) * units_per_device,
+                "source": source,
+            }
+            details.update(self._device_table(name, source_table))
+
+            self.device_dictionary[name] = details
+            self.addUpdateDevices(name)
+
+        return True
+
     def readDeviceValues(self, device, device_name):
         try:
             values = device.read_all()
         except CONNECTION_ERRORS as first_error:
             DomoLog(LogLevels.EXTRA, "{} while reading {}; reconnecting once before retry: {}".format(type(first_error).__name__, device_name, first_error))
-            self.disconnectInverter()
+            self._reconnect()
             try:
                 values = device.read_all()
             except CONNECTION_ERRORS:
@@ -1094,8 +1246,23 @@ class BasePlugin:
                 return values
 
             DomoLog(LogLevels.EXTRA, "read_all returned no values for {}; reconnecting once before retry.".format(device_name))
-            self.disconnectInverter()
+            self._reconnect()
             return device.read_all()
+
+    #
+    # Close the connection and open it again right away. Without the explicit connect,
+    # solaredge_modbus spends one of its three read attempts on reconnecting.
+    #
+
+    def _reconnect(self):
+        self.disconnectInverter()
+        connect = getattr(self.inverter, "connect", None)
+        if connect is None:
+            return
+        try:
+            connect()
+        except CONNECTION_ERRORS as e:
+            DomoLog(LogLevels.EXTRA, "Reconnect failed: {}".format(e))
 
     #
     # onStop is called by Domoticz when the plugin is stopped.
@@ -1146,7 +1313,7 @@ class BasePlugin:
 
         if device_name in self.device_dictionary:
             values = self.readDeviceValuesWithRetry(device_name, device_details)
-            if values:
+            if values and self._reading_is_plausible(device_name, device_details, values):
                 self.processValues(device_details, values)
 
         DomoLog(LogLevels.NORMAL, "Active Power Limit set to {}%".format(target_level))
