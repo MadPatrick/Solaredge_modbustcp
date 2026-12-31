@@ -2,6 +2,26 @@
 
 This is the changelog of the Domoticz SolarEdge_ModbusTCP plugin.
 
+## [2.2.0] - 2026-12-31
+
+### Fixed
+
+- Power samples were added twice per reading to the average (three times for meters), so the average covered only part of the 5 minutes and "Power" differed slightly from the power in "Total Energy".
+- Registers that the inverter reports as "not implemented" (0x8000) no longer show up as values such as -327.68 °C or -3276.8 W. Power then counts as 0 W; other devices keep their previous value.
+- cos-phi was cut off to 0 or 1; it is now read as a decimal value.
+- Two meters of the same type no longer share their averages.
+- Meters and batteries keep their own unit numbers when another meter or battery does not answer during discovery.
+- A meter or battery that is briefly missing, or a connection error during discovery, no longer ends in a traceback.
+- Battery: "Total Exported Energy" now shows the discharge power instead of the charge power, and the statuses "Preserve Charge", "Idle" and "Power Saving" are recognised. Not tested on a real battery.
+- An interval of 60 seconds no longer makes Domoticz report that the plugin is not responding.
+
+### Changed
+
+- Meters and batteries are looked up once instead of on every heartbeat, which saves Modbus requests.
+- Repeating warnings are logged once per 15 minutes at the normal log level, or when they change.
+- An energy counter that stays lower than the stored value for 15 minutes is accepted as a reset, for example after replacing the inverter. A counter of 0 is still never stored.
+- Added unit tests (`tests/test_review_fixes.py`).
+
 ## [2.1.9] - 2026-12-31
 
 ### Fixed

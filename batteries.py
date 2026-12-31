@@ -1,7 +1,24 @@
-import solaredge_modbus
-
 from helpers import Above
 from enum import IntEnum, unique
+
+#
+# Battery status as listed by SolarEdge. solaredge_modbus 0.8.0 has no entry for
+# 6 (preserve charge), 7 (idle) and 10 (power saving), so the plugin uses its own list.
+#
+
+BATTERY_STATUS_MAP = [
+    "Off",
+    "Standby",
+    "Init",
+    "Charge",
+    "Discharge",
+    "Fault",
+    "Preserve Charge",
+    "Idle",
+    "Unknown (8)",
+    "Unknown (9)",
+    "Power Saving",
+]
 
 @unique
 class BatteryUnit(IntEnum):
@@ -36,8 +53,8 @@ class BatteryUnit(IntEnum):
 
 OTHER_BATTERY = [
 #   ID,                                    NAME,                                 TYPE, SUBTYPE, SWITCHTYPE, OPTIONS, MODBUSNAME,                           MODBUSSCALE, FORMAT,    PREPEND_ROW, PREPEND_MATH, APPEND_MATH, LOOKUP,                              MATH
-    [BatteryUnit.STATUS,                   "Status",                             0xF3, 0x13,    0x00,       {},      "status",                             None,        "{}",      None,        None,         None,        solaredge_modbus.BATTERY_STATUS_MAP, None      ],
-    [BatteryUnit.STATUS_INTERNAL,          "Internal Status",                    0xF3, 0x13,    0x00,       {},      "status_internal",                    None,        "{}",      None,        None,         None,        solaredge_modbus.BATTERY_STATUS_MAP, None      ],
+    [BatteryUnit.STATUS,                   "Status",                             0xF3, 0x13,    0x00,       {},      "status",                             None,        "{}",      None,        None,         None,        BATTERY_STATUS_MAP,                  None      ],
+    [BatteryUnit.STATUS_INTERNAL,          "Internal Status",                    0xF3, 0x13,    0x00,       {},      "status_internal",                    None,        "{}",      None,        None,         None,        BATTERY_STATUS_MAP,                  None      ],
     [BatteryUnit.EVENT_LOG,                "Event Log",                          0xF3, 0x13,    0x00,       {},      "event_log",                          None,        "{}",      None,        None,         None,        None,                                None      ],
     [BatteryUnit.EVENT_LOG_INTERNAL,       "Internal Event Log",                 0xF3, 0x13,    0x00,       {},      "event_log_internal",                 None,        "{}",      None,        None,         None,        None,                                None      ],
     [BatteryUnit.RATED_ENERGY,             "Rated Energy",                       0xF3, 0x21,    0x00,       {},      "rated_energy",                       None,        "-1;{:.0f}",   None,        None,         None,        None,                                None      ],
@@ -50,7 +67,7 @@ OTHER_BATTERY = [
     [BatteryUnit.INSTANT_VOLTAGE,          "Instantaneous Voltage",              0xF3, 0x08,    0x00,       {},      "instantaneous_voltage",              None,        "{:.2f}",  None,        None,         None,        None,                                None      ],
     [BatteryUnit.INSTANT_CURRENT,          "Instantaneous Current",              0xF3, 0x17,    0x00,       {},      "instantaneous_current",              None,        "{:.2f}",  None,        None,         None,        None,                                None      ],
     [BatteryUnit.INSTANT_POWER,            "Instantaneous Power",                0xF8, 0x01,    0x00,       {},      "instantaneous_power",                None,        "{:.2f}",  None,        None,         None,        None,                                None      ],
-    [BatteryUnit.LIFE_EXPORT_ENERGY_COUNT, "Total Exported Energy",              0xF3, 0x1D,    0x04,       {},      "lifetime_export_energy_counter",     None,        "{:.0f};{:.0f}",   13,          Above(0,1),   None,        None,                                None      ],
+    [BatteryUnit.LIFE_EXPORT_ENERGY_COUNT, "Total Exported Energy",              0xF3, 0x1D,    0x04,       {},      "lifetime_export_energy_counter",     None,        "{:.0f};{:.0f}",   13,          Above(0,-1),   None,        None,                                None      ],
     [BatteryUnit.LIFE_IMPORT_ENERGY_COUNT, "Total Imported Energy",              0xF3, 0x1D,    0x00,       {},      "lifetime_import_energy_counter",     None,        "{:.0f};{:.0f}",   13,          Above(0,1),   None,        None,                                None      ],
     [BatteryUnit.MAX_ENERGY,               "Maximum Energy",                     0xF3, 0x21,    0x00,       {},      "maximum_energy",                     None,        "-1;{:.0f}",   None,        None,         None,        None,                                None      ],
     [BatteryUnit.AVAILABLE_ENERGY,         "Available Energy",                   0xF3, 0x21,    0x00,       {},      "available_energy",                   None,        "-1;{:.0f}",   None,        None,         None,        None,                                None      ],

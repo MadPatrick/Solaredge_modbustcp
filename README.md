@@ -9,6 +9,9 @@ Some bug fixes
 
 ## Tests
 
+The tests need pymodbus:
+
 ```
+pip install -r requirements.txt
 python3 -m unittest discover -s tests
 ```
