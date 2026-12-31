@@ -9,10 +9,10 @@
 #
 
 """
-<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.1.8" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
+<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.1.9" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
     <description>
         <h2>SolarEdge Modbus TCP</h2>
-        <p><strong>Version:</strong> 2.1.8</p>
+        <p><strong>Version:</strong> 2.1.9</p>
         <p>Reads SolarEdge inverter, meter and battery data directly over Modbus TCP.</p>
         <h3>Features</h3>
         <ul>
@@ -642,6 +642,23 @@ class BasePlugin:
         except (IndexError, ValueError, TypeError):
             return None
 
+    #
+    # Rounding a small negative value (e.g. -0.3 W) gives "-0"; store "0" instead.
+    # Works on every part of a combined value such as "power;energy".
+    #
+
+    @staticmethod
+    def _without_negative_zero(sValue):
+        parts = str(sValue).split(";")
+        for i, part in enumerate(parts):
+            if part.startswith("-"):
+                try:
+                    if float(part) == 0:
+                        parts[i] = part[1:]
+                except ValueError:
+                    pass
+        return ";".join(parts)
+
     @staticmethod
     def _is_energy_counter(unit):
         return unit[Column.TYPE] == 0xF3 and unit[Column.SUBTYPE] == 0x1D
@@ -713,6 +730,7 @@ class BasePlugin:
                         missing_keys.append(str(e))
                         continue
 
+                    sValue = self._without_negative_zero(sValue)
                     DomoLog(LogLevels.EXTRA, "sValue = {}".format(sValue))
 
                     # Only store the value in Domoticz when it has changed.
@@ -728,7 +746,8 @@ class BasePlugin:
                     if self._is_energy_counter(unit):
                         previous = self._stored_counter(device)
                         try:
-                            counter = float(value)
+                            # Compare whole Wh, like the value stored in the device.
+                            counter = round(float(value))
                         except (TypeError, ValueError):
                             counter = None
                         if counter is None or (previous is not None and counter < previous):

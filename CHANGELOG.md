@@ -2,6 +2,18 @@
 
 This is the changelog of the Domoticz SolarEdge_ModbusTCP plugin.
 
+## [2.1.9] - 2026-12-31
+
+### Fixed
+
+- Long decimals in Domoticz, such as "5.77348 Watt" on the Total Energy device. Power values are an average of several samples and were stored unrounded. Power (W, VA, VAr) and energy counters (Wh) of inverters, meters and batteries are now stored as whole numbers. Values that already had a fixed number of decimals (current, voltage, frequency, temperature, power factor) are unchanged.
+- A small negative power that rounds to zero is stored as "0" instead of "-0".
+- The check that an energy counter never goes down now compares whole Wh, so a counter that only differs by rounding is not skipped.
+
+### Changed
+
+- Added unit tests for rounding (`tests/test_rounding.py`).
+
 ## [2.1.8] - 2026-12-01
 
 ### Fixed
