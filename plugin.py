@@ -9,7 +9,7 @@
 #
 
 """
-<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.2.0" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
+<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.2.1" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
     <description>
         <h2>SolarEdge Modbus TCP</h2>
         <p><strong>Version:</strong> 2.2.0</p>
@@ -88,13 +88,15 @@ import types
 
 from datetime import datetime, timedelta
 from enum import IntEnum, unique
-from pymodbus.exceptions import ConnectionException
+from pymodbus.exceptions import ConnectionException, ModbusIOException
 
 # Errors that mean the TCP connection to the inverter is gone. pymodbus raises its own
 # ConnectionException, but a reset or timeout on the socket itself (for example
 # "ConnectionResetError: [Errno 104] Connection reset by peer") comes through as a
-# plain OSError. The inverter does this now and then, so both are handled the same way.
-CONNECTION_ERRORS = (ConnectionException, OSError)
+# plain OSError. Since pymodbus 3.17 the sync client runs on asyncio internally and
+# reports a reset as ModbusIOException ("No response received after 3 retries").
+# The inverter does this now and then, so all three are handled the same way.
+CONNECTION_ERRORS = (ConnectionException, ModbusIOException, OSError)
 
 # SunSpec uses 0x8000 as "not implemented" for INT16 registers (and scale factors).
 # solaredge_modbus compares the signed value with +32768, so it never recognises it
@@ -233,7 +235,11 @@ def _apply_pymodbus_legacy_compat():
     try:
         import pymodbus.register_read_message
     except ImportError:
-        from pymodbus.pdu.register_message import ReadHoldingRegistersResponse
+        try:
+            from pymodbus.pdu.register_message import ReadHoldingRegistersResponse
+        except ImportError:
+            # pymodbus 3.17 uses one PDU class for the request and the response.
+            from pymodbus.pdu.data_message import PDUreadHoldingRegisters as ReadHoldingRegistersResponse
 
         register_read_message_module = types.ModuleType("pymodbus.register_read_message")
         register_read_message_module.ReadHoldingRegistersResponse = ReadHoldingRegistersResponse

@@ -2,6 +2,13 @@
 
 This is the changelog of the Domoticz SolarEdge_ModbusTCP plugin.
 
+## [2.2.1] - 2026-12-31
+
+### Fixed
+
+- pymodbus 3.17 support. The plugin did not load with pymodbus 3.17, because `pymodbus.pdu.register_message` no longer exists; the compatibility layer now uses `PDUreadHoldingRegisters`.
+- With pymodbus 3.17 a connection reset by the inverter comes through as `ModbusIOException`. It is now handled like the other connection errors instead of ending in a traceback.
+
 ## [2.2.0] - 2026-12-31
 
 ### Fixed
