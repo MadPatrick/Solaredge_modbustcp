@@ -9,7 +9,7 @@
 #
 
 """
-<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.2.2" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
+<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.2.3" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
     <description>
         <h2>SolarEdge Modbus TCP</h2>
         <p><strong>Version:</strong> 2.2.0</p>
@@ -756,6 +756,10 @@ class BasePlugin:
             # The value of each row is calculated once per reading. A row can be used
             # twice (as a device and as the power prepended to an energy counter);
             # calculating it again would add the same sample to its average twice.
+            # An error is stored as its type and arguments, not as the exception:
+            # its traceback holds this frame, and keeping it here would make a
+            # reference cycle that keeps the last Domoticz device alive. Domoticz
+            # then reports "Reference Count not correct" when the plugin stops.
 
             row_values = {}
 
@@ -764,10 +768,11 @@ class BasePlugin:
                     try:
                         row_values[index] = (self.getUnitValue(table[index], inverter_data), None)
                     except (KeyError, ValueNotAvailable) as e:
-                        row_values[index] = (None, e)
+                        row_values[index] = (None, (type(e), e.args))
                 value, error = row_values[index]
                 if error is not None:
-                    raise error
+                    error_type, error_args = error
+                    raise error_type(*error_args)
                 return value
 
             # Now process each unit in the table.

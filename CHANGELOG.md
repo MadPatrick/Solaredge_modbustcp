@@ -2,6 +2,12 @@
 
 This is the changelog of the Domoticz SolarEdge_ModbusTCP plugin.
 
+## [2.2.3] - 2027-01-01
+
+### Fixed
+
+- When a field was missing or not available, every reading kept one extra reference to the last device (cos-phi for an inverter). On stop Domoticz then logged "Reference Count not correct, expected 1 found ...". Errors are no longer kept with their traceback.
+
 ## [2.2.2] - 2027-01-01
 
 ### Fixed

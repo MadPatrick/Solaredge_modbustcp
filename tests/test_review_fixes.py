@@ -178,6 +178,23 @@ class NotImplementedTest(Base):
         self.assertTrue(any("current_dc as not available; using 0" in str(m) for m in LOG))
         self.assertFalse(any("keeping the previous values" in str(m) for m in LOG))
 
+    def test_not_available_field_keeps_no_reference_to_devices(self):
+        import gc
+        details = self._inverter(inverters.THREE_PHASE_INVERTER)
+        device = self.devices[inverters.InverterUnit.COSPHI]
+        data = {"temperature": -32768, "temperature_scale": -2, "cosphi": 0.98}
+        was_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            self.p.processValues(details, data)
+            before = sys.getrefcount(device)
+            for _ in range(5):
+                self.p.processValues(details, data)
+            self.assertEqual(sys.getrefcount(device), before)
+        finally:
+            if was_enabled:
+                gc.enable()
+
     def test_power_factor_is_not_a_power_row(self):
         row = _row(inverters.THREE_PHASE_INVERTER, inverters.InverterUnit.POWER_FACTOR)
         self.assertFalse(plugin.BasePlugin._is_power_row(row))
