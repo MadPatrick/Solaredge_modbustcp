@@ -9,7 +9,7 @@
 #
 
 """
-<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.2.1" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
+<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.2.2" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
     <description>
         <h2>SolarEdge Modbus TCP</h2>
         <p><strong>Version:</strong> 2.2.0</p>
@@ -952,7 +952,9 @@ class BasePlugin:
     # Return the raw value and scale factor of a scaled row. The SunSpec
     # "not implemented" value (0x8000, read as -32768) would give values such as
     # -327.68 °C or -3276.8 W. Power then counts as 0 W (nothing is produced);
-    # any other value is reported as not available and the device keeps its value.
+    # the inverter's DC current counts as 0 A, because the inverter reports it as
+    # not implemented at night. That is logged at the EXTRA (debug) level only.
+    # Any other value is reported as not available and the device keeps its value.
     #
 
     @staticmethod
@@ -960,12 +962,19 @@ class BasePlugin:
         name = row[Column.MODBUSNAME]
         return "power" in name and "power_factor" not in name
 
+    @staticmethod
+    def _is_zero_when_not_implemented(row):
+        return row[Column.MODBUSNAME] == "current_dc"
+
     def _scaled_raw(self, row, inverter_data):
         raw = inverter_data[row[Column.MODBUSNAME]]
         scale = inverter_data[row[Column.MODBUSSCALE]]
 
         if raw == SUNSPEC_INT16_NOT_IMPLEMENTED or scale == SUNSPEC_INT16_NOT_IMPLEMENTED:
             if self._is_power_row(row):
+                return 0, 0
+            if self._is_zero_when_not_implemented(row):
+                DomoLog(LogLevels.EXTRA, "Inverter reported {} as not available; using 0".format(row[Column.MODBUSNAME]))
                 return 0, 0
             raise ValueNotAvailable(row[Column.MODBUSNAME])
 

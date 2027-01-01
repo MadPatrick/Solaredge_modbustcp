@@ -2,6 +2,12 @@
 
 This is the changelog of the Domoticz SolarEdge_ModbusTCP plugin.
 
+## [2.2.2] - 2027-01-01
+
+### Fixed
+
+- At night the inverter reports the DC current as not available. "DC Current" now goes to 0 A, and this is logged only at the debug level (Extra) instead of every 15 minutes in the normal log.
+
 ## [2.2.1] - 2026-12-31
 
 ### Fixed

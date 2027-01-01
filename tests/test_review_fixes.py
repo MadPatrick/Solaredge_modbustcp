@@ -164,6 +164,20 @@ class NotImplementedTest(Base):
         self.assertEqual(self.devices[inverters.InverterUnit.POWER_AC].sValue, "0")
         self.assertEqual(self.devices[inverters.InverterUnit.ENERGY_TOTAL].sValue, "0;5001")
 
+    def test_not_implemented_dc_current_counts_as_zero_without_normal_log(self):
+        details = self._inverter(inverters.THREE_PHASE_INVERTER,
+                                 {inverters.InverterUnit.CURRENT_DC: "1.25"})
+        self.p.processValues(details, {"current_dc": -32768, "current_dc_scale": -2})
+        self.assertEqual(self.devices[inverters.InverterUnit.CURRENT_DC].sValue, "0.00")
+        self.assertFalse(any("current_dc" in str(m) for m in LOG))
+
+    def test_not_implemented_dc_current_is_logged_at_extra_level(self):
+        plugin.SetLogLevel(plugin.LogLevels.EXTRA)
+        details = self._inverter(inverters.THREE_PHASE_INVERTER)
+        self.p.processValues(details, {"current_dc": -32768, "current_dc_scale": -2})
+        self.assertTrue(any("current_dc as not available; using 0" in str(m) for m in LOG))
+        self.assertFalse(any("keeping the previous values" in str(m) for m in LOG))
+
     def test_power_factor_is_not_a_power_row(self):
         row = _row(inverters.THREE_PHASE_INVERTER, inverters.InverterUnit.POWER_FACTOR)
         self.assertFalse(plugin.BasePlugin._is_power_row(row))
