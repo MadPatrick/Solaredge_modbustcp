@@ -2,6 +2,12 @@
 
 This is the changelog of the Domoticz SolarEdge_ModbusTCP plugin.
 
+## [2.2.4] - 2027-01-02
+
+### Changed
+
+- After a failed read the plugin reconnects on the next poll. That reconnect no longer runs the whole detection again (inverter type, meter and battery scan), so the log no longer looks like a restart. Detection now runs only once, at startup.
+
 ## [2.2.3] - 2027-01-01
 
 ### Fixed
