@@ -9,7 +9,7 @@
 #
 
 """
-<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.2.3" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
+<plugin key="SolarEdge_ModbusTCP" name="SolarEdge ModbusTCP" author="Addie Janssen" version="2.2.4" externallink="https://github.com/MadPatrick/Solaredge_modbustcp">
     <description>
         <h2>SolarEdge Modbus TCP</h2>
         <p><strong>Version:</strong> 2.2.0</p>
@@ -365,6 +365,12 @@ class BasePlugin:
         # For each device, it will mention a name, the actual lookup table and a device index offset
 
         self.device_dictionary = {}
+
+        # Set once the inverter type, meters and batteries have been detected. A later
+        # reconnect (after a failed read) then only restores the connection, instead of
+        # running the whole detection again as if the plugin had restarted.
+
+        self.discovery_done = False
 
         # This is the solaredge_modbus Inverter object that will be used to communicate with the inverter.
 
@@ -1039,6 +1045,11 @@ class BasePlugin:
             else:
                 DomoLog(LogLevels.NORMAL, "Connection established with: {}:{} Device Address: {}".format(self.inverter_address, self.inverter_port, self.inverter_unit))
 
+                if self.discovery_done:
+                    DomoLog(LogLevels.EXTRA, "Devices already detected; skipping detection after reconnect.")
+                    DomoLog(LogLevels.EXTRA, "Leaving connectToInverter()")
+                    return
+
                 # Let's get some values from the inverter and
                 # figure out the type of the inverter and
                 # meters and batteries if there are any
@@ -1112,6 +1123,8 @@ class BasePlugin:
                         else:
                             DomoLog(LogLevels.NORMAL, "Skip scanning for batteries")
                         # End scan for batteries
+
+                        self.discovery_done = True
 
                     else:
                         self.disconnectInverter()
